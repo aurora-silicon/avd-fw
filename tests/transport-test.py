@@ -258,7 +258,7 @@ def check(image):
     t.submit(0, 0x20000, [1]); t.submit(1, 0x20001, [2]); t.poll(20)
     t.call("irq19" if t.version == 2 else "irq79")
     t.poll(); t.busy = False; t.poll()
-    assert t.result(0) == [2, 2, 0x20000] and t.result(1) == [2, 2, 0x20001]
+    assert t.result(0) == [2, 3, 0x20000] and t.result(1) == [2, 2, 0x20001]
     t.vp_done(); t.poll()
     assert not t.kicks
     # A duplicate doorbell must not replace an in-flight tag; it poisons the
@@ -334,10 +334,39 @@ def check_multi(image):
     print(image.stem + ': every codec VP, reverse VP DONE, tagged per-engine events, ordered PP, outbox stalls and pool rejection passed', flush=True)
 
 
+def check_error(image):
+    # The engine that reports an error first names its frame, not the oldest one.
+    t = Transport(image)
+    codec = next((c for c in range(4) if bin(t.pool[c]).count("1") > 1), None)
+    if codec is None:
+        return
+    engines = [vp for vp in range(t.vps) if t.pool[codec] & (1 << vp)]
+    for bad in range(len(engines)):
+        t = Transport(image)
+        for idx, vp in enumerate(engines):
+            ring_write(t, idx, [0xc0000000 | idx])
+            submit_sram(t, idx, 0xb0000 | idx, idx, 1, vp=vp, codec=codec, flags=1)
+        t.put(0x10007ffc, len(engines))
+        t.poll(20)
+        # Another engine fails before the firmware gets to look at the first.
+        for idx in (bad, 0 if bad else 1):
+            t.call('irq' + str((18 if t.version == 2 else 78) + 5 * engines[idx] + 1))
+        for _ in engines:
+            t.poll(); t.busy = False
+        t.poll()
+        order = [bad] + [idx for idx in range(len(engines)) if idx != bad]
+        assert t.notifications == [0x54530000 | idx for idx in order]
+        for idx in range(len(engines)):
+            assert t.result(idx) == [2, 3 if idx == bad else 2, 0xb0000 | idx]
+        assert not t.kicks
+    print(image.stem + ': the frame of the engine that failed first completes first, with status 3', flush=True)
+
+
 if __name__ == "__main__":
     for arg in sys.argv[1:]:
         check(pathlib.Path(arg))
         check_sram(pathlib.Path(arg))
         check_multi(pathlib.Path(arg))
+        check_error(pathlib.Path(arg))
     if len(sys.argv) < 2:
         raise SystemExit("usage: transport-test.py build/avd-fw-*.bin")

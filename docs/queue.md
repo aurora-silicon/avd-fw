@@ -225,7 +225,7 @@ prefix before interpreting legacy status bits; `0x5453xxxx` also has some of
 those bits set. After reading the notification, read the descriptor through I/O
 accessors, require state=2, require the short sequence and saved **full** tag to
 match completion_tag, then call `avd_frame_complete(avd, full_tag, status)`.
-Translate statuses 1/2 to `-EINVAL`/`-EIO`. Drain outbox words until the mailbox
+Translate status 1 to `-EINVAL` and any higher one to `-EIO`. Drain outbox words until the mailbox
 reports empty, acknowledging each using the existing mailbox convention. Only
 then release/reuse that notified index and its successful frame's mappings.
 
@@ -237,7 +237,11 @@ These ownership rules, not only the 12-bit short sequence, prevent ABA reuse.
 
 Invalid descriptors complete with status 1 without executing any instructions.
 An impossible/duplicate VP or PP event, decode error, or PIODMA timeout halts new
-work and completes all accepted unfinished frames with status 2. Those error
+work and completes all accepted unfinished frames with status 2, in submission
+order. A decode error of a VP belongs to one frame, the one that this VP was fed:
+that frame completes with status 3, before the others with status 2. So a first
+error with status 3 names the frame at fault; one with status 2 does not, it is
+only the oldest frame. Older firmware never uses status 3. Those error
 notifications are **not** proof that hardware/DMA has quiesced: the host must
 reset the whole decoder, stop DMA, drain mailboxes, and fail every outstanding
 frame (including posted descriptors not yet accepted) before unmapping/reusing
