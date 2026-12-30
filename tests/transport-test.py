@@ -261,6 +261,16 @@ def check(image):
     assert t.result(0) == [2, 3, 0x20000] and t.result(1) == [2, 2, 0x20001]
     t.vp_done(); t.poll()
     assert not t.kicks
+    # PP finishes one picture before the VP fails on the next, and both events
+    # wait for the same poll: only the second picture failed.
+    t = Transport(image)
+    t.submit(0, 0x20000, [1]); t.submit(1, 0x20001, [2]); t.poll(20)
+    t.vp_done(); t.poll(20)
+    assert len(t.kicks) == 1 and t.stores == [1, 2]
+    t.call("irq19" if t.version == 2 else "irq79"); t.pp_done()
+    t.poll(); t.busy = False; t.poll()
+    assert t.result(0) == [2, 0, 0x20000] and t.result(1) == [2, 3, 0x20001]
+    assert t.notifications == [0x54530000, 0x54530001]
     # A duplicate doorbell must not replace an in-flight tag; it poisons the
     # queue and emits the separate fatal token after accepted errors drain.
     t = Transport(image)
