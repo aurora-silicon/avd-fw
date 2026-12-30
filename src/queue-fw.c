@@ -342,13 +342,14 @@ int avdq_fw_poll(void)
 	__asm volatile("cpsie i" ::: "memory");
 	if (error || FW->fatal)
 		avdq_fault(&FW->q);
+	/* A VP error does not cut off the picture that PP has just finished. */
+	while (pp_done--)
+		avdq_pp_done(&FW->q);
 	if (vp_error)
 		avdq_vp_error(&FW->q, vp_error - 1u);
 	for (i = 0; i < VP_COUNT; i++)
 		while (vp_done[i]--)
 			avdq_vp_done(&FW->q, i);
-	while (pp_done--)
-		avdq_pp_done(&FW->q);
 	if (!FW->q.halted && FW->in_read != FW->in_write) {
 		unsigned int idx = FW->inbox[FW->in_read & 15u];
 		struct avdq_desc d;
