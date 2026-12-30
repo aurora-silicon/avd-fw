@@ -70,7 +70,7 @@ struct queue_fw {
 	struct avdq q;
 	volatile unsigned int mode, fatal, in_write, in_read;
 	volatile unsigned int inbox[AVDQ_COUNT];
-	volatile unsigned int vp_done[12], pp_done, error;
+	volatile unsigned int vp_done[12], pp_done, vp_error, error;
 	unsigned int dma_pending, dma_wait, stage_words, stage_used;
 	unsigned int ring_rp;	/* SRAM ring words consumed (free-running) */
 };
@@ -168,7 +168,11 @@ int avdq_fw_event(unsigned int vp, unsigned int event)
 		return 0;
 	if (event == DECODE_STATUS_FULL)
 		return 1;
-	if (event == DECODE_STATUS_ERR)
+	if (event == DECODE_STATUS_ERR && vp < VP_COUNT) {
+		/* The first error counts: others may only follow from it. */
+		if (!FW->vp_error)
+			FW->vp_error = vp + 1u;
+	} else if (event == DECODE_STATUS_ERR)
 		FW->error = 1;
 	else if (vp == IRQ_SUBMIT)
 		FW->pp_done++;
@@ -320,7 +324,7 @@ static int complete(void *cookie, unsigned int idx, const struct avdq_frame *f)
 int avdq_fw_poll(void)
 {
 	static const struct avdq_ops ops = { feed, kick, complete };
-	unsigned int i, vp_done[12], pp_done, error;
+	unsigned int i, vp_done[12], pp_done, vp_error, error;
 	if (!FW->mode)
 		return 0;
 	/* IRQ handlers latch only events; all scheduler mutations are foreground. */
@@ -331,11 +335,15 @@ int avdq_fw_poll(void)
 	}
 	pp_done = FW->pp_done;
 	FW->pp_done = 0;
+	vp_error = FW->vp_error;
+	FW->vp_error = 0;
 	error = FW->error;
 	FW->error = 0;
 	__asm volatile("cpsie i" ::: "memory");
 	if (error || FW->fatal)
 		avdq_fault(&FW->q);
+	if (vp_error)
+		avdq_vp_error(&FW->q, vp_error - 1u);
 	for (i = 0; i < VP_COUNT; i++)
 		while (vp_done[i]--)
 			avdq_vp_done(&FW->q, i);

@@ -39,6 +39,8 @@
 #define AVDQ_OK 0u
 #define AVDQ_INVALID 1u
 #define AVDQ_IO 2u
+/* A VP failed on this frame. The other unfinished frames complete with AVDQ_IO. */
+#define AVDQ_DECODE 3u
 
 enum avdq_codec { AVDQ_HEVC, AVDQ_H264, AVDQ_VP9, AVDQ_AV1 };
 
@@ -108,6 +110,7 @@ int avdq_submit(struct avdq *q, unsigned int idx, const struct avdq_desc *d,
 	       unsigned int vp_count, unsigned int codec_mask);
 void avdq_fault(struct avdq *q);
 void avdq_vp_done(struct avdq *q, unsigned int vp);
+void avdq_vp_error(struct avdq *q, unsigned int vp);
 void avdq_pp_done(struct avdq *q);
 void avdq_step(struct avdq *q, const struct avdq_ops *ops, void *cookie);
 #endif

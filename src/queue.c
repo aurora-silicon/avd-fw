@@ -74,6 +74,37 @@ void avdq_fault(struct avdq *q)
 	}
 }
 
+/*
+ * A VP runs one frame at a time, so its error belongs to the frame it was fed.
+ * The host resets the queue on the first error that it reads: publish that
+ * frame before the ones the fault cuts off, but after those that are finished.
+ */
+void avdq_vp_error(struct avdq *q, unsigned int vp)
+{
+	unsigned int i, first = 0;
+	if (q->halted)
+		return;
+	while (first < q->count &&
+	       q->frame[q->order[(q->head + first) & 15u]].phase == AVDQ_DONE)
+		first++;
+	for (i = first; i < q->count; i++) {
+		unsigned int idx = q->order[(q->head + i) & 15u];
+		struct avdq_frame *f = &q->frame[idx];
+		/* Without a word fed, the VP can't have failed on this frame. */
+		if ((f->phase != AVDQ_PUSH && f->phase != AVDQ_VP) ||
+		    !f->pushed || f->desc.vp_slot != vp)
+			continue;
+		f->status = AVDQ_DECODE;
+		f->phase = AVDQ_DONE;
+		for (; i > first; i--)
+			q->order[(q->head + i) & 15u] =
+				q->order[(q->head + i - 1u) & 15u];
+		q->order[(q->head + first) & 15u] = idx;
+		break;
+	}
+	avdq_fault(q);
+}
+
 void avdq_vp_done(struct avdq *q, unsigned int vp)
 {
 	unsigned int i;

@@ -264,6 +264,79 @@ static void errors(void)
 	avdq_init(&q, NULL);
 	avdq_vp_done(&q, 0); assert(q.halted);
 }
+/* The frame that a VP failed on comes first, with a status of its own. */
+static void vp_error(void)
+{
+	struct avdq q;
+	struct fake io = {0};
+	struct avdq_desc a = descriptor(0x10, 0), b = descriptor(0x21, 1);
+	struct avdq_desc c = descriptor(0x32, 0);
+
+	/* a is in PP, b in its VP, c in a's VP: b fails. */
+	avdq_init(&q, NULL);
+	avdq_submit(&q, 0, &a, 12, 15); avdq_submit(&q, 1, &b, 12, 15);
+	avdq_submit(&q, 2, &c, 12, 15);
+	step(&q, &io); step(&q, &io);
+	avdq_vp_done(&q, 0); step(&q, &io);
+	assert(q.frame[0].phase == AVDQ_PP && q.frame[1].phase == AVDQ_VP);
+	assert(q.frame[2].phase == AVDQ_VP);
+	avdq_vp_error(&q, 1);
+	assert(q.halted && q.count == 3);
+	step(&q, &io); step(&q, &io); step(&q, &io);
+	assert(!q.count && io.completions == 3);
+	assert(io.tags[0] == b.tag && io.statuses[0] == AVDQ_DECODE);
+	assert(io.tags[1] == a.tag && io.statuses[1] == AVDQ_IO);
+	assert(io.tags[2] == c.tag && io.statuses[2] == AVDQ_IO);
+
+	/* A finished frame that waits for the outbox keeps its place. */
+	avdq_init(&q, NULL);
+	memset(&io, 0, sizeof(io));
+	avdq_submit(&q, 0, &a, 12, 15); avdq_submit(&q, 1, &b, 12, 15);
+	avdq_submit(&q, 2, &c, 12, 15);
+	step(&q, &io); step(&q, &io);
+	avdq_vp_done(&q, 0); step(&q, &io); avdq_pp_done(&q);
+	assert(q.frame[0].phase == AVDQ_DONE);
+	avdq_vp_error(&q, 0); /* c, not a, which has left this VP */
+	step(&q, &io); step(&q, &io); step(&q, &io);
+	assert(!q.count && io.completions == 3);
+	assert(io.tags[0] == a.tag && io.statuses[0] == AVDQ_OK);
+	assert(io.tags[1] == c.tag && io.statuses[1] == AVDQ_DECODE);
+	assert(io.tags[2] == b.tag && io.statuses[2] == AVDQ_IO);
+
+	/* A frame that is still being fed can fail as well. */
+	avdq_init(&q, NULL);
+	memset(&io, 0, sizeof(io));
+	a.program_words = 2;
+	avdq_submit(&q, 0, &a, 12, 15);
+	step(&q, &io);
+	assert(q.frame[0].phase == AVDQ_PUSH);
+	avdq_vp_error(&q, 0);
+	step(&q, &io);
+	assert(io.completions == 1 && io.statuses[0] == AVDQ_DECODE);
+
+	/* Not when it has no word yet: a late error of an earlier frame. */
+	avdq_init(&q, NULL);
+	memset(&io, 0, sizeof(io));
+	avdq_submit(&q, 0, &a, 12, 15);
+	io.blocked = 1;
+	step(&q, &io);
+	assert(q.frame[0].phase == AVDQ_PUSH && !q.frame[0].pushed);
+	avdq_vp_error(&q, 0);
+	io.blocked = 0;
+	step(&q, &io);
+	assert(io.completions == 1 && io.statuses[0] == AVDQ_IO);
+
+	/* An error of a VP without a frame names none. A later one is ignored. */
+	avdq_init(&q, NULL);
+	memset(&io, 0, sizeof(io));
+	a.program_words = 1;
+	avdq_submit(&q, 0, &a, 12, 15);
+	step(&q, &io);
+	avdq_vp_error(&q, 5);
+	avdq_vp_error(&q, 0);
+	step(&q, &io);
+	assert(io.completions == 1 && io.statuses[0] == AVDQ_IO);
+}
 static void sram_ring(void)
 {
 	struct avdq q;
@@ -305,7 +378,7 @@ static void pools(void)
 }
 int main(void)
 {
-	pools(); vp_ownership(); wire(); sram_ring(); invalid(); pipeline(); wrap_and_full(); partial_program(); arbitrary_indices(); errors();
+	pools(); vp_ownership(); wire(); sram_ring(); invalid(); pipeline(); wrap_and_full(); partial_program(); arbitrary_indices(); errors(); vp_error();
 	puts("queue: wire, sram ring, validation, pipeline, backpressure, wrap, tags, errors passed");
 	return 0;
 }
